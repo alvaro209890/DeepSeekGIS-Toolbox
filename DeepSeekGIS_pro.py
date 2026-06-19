@@ -1523,9 +1523,16 @@ def run_tool(name, args):
 
         elif name == "project_features":
             out = _resolve_out(args["input_features"], args["output"])
-            srs = args["out_coor_system"]
+            srs = str(args["out_coor_system"]).strip()
+            sr = None
+            m = re.search(r"(\d{4,6})", srs) if srs.upper().startswith("EPSG") else None
             try:
-                sr = arcpy.SpatialReference(srs)
+                if m:
+                    sr = arcpy.SpatialReference(int(m.group(1)))
+                elif srs.isdigit():
+                    sr = arcpy.SpatialReference(int(srs))
+                else:
+                    sr = arcpy.SpatialReference(srs)
             except Exception:
                 sr = arcpy.SpatialReference()
                 sr.loadFromString(srs)
@@ -1638,12 +1645,12 @@ def run_tool(name, args):
                 msgs.append("AREA_KM2 calculado")
             if args.get("add_perimeter", False):
                 try:
-                    arcpy.management.AddField(fc, "PERIMETRO_M", "DOUBLE", field_alias="Per\u00edmetro (m)")
+                    arcpy.management.AddField(fc, "PERIMETRO", "DOUBLE", field_alias="Per\u00edmetro (m)")
                 except Exception:
                     pass
-                arcpy.management.CalculateField(fc, "PERIMETRO_M",
+                arcpy.management.CalculateField(fc, "PERIMETRO",
                     "!shape.geodesicLength@METERS!", "PYTHON3")
-                msgs.append("PERIMETRO_M calculado")
+                msgs.append("PERIMETRO calculado")
             return "Geometria calculada: " + ", ".join(msgs)
 
         elif name == "add_xy_coordinates":
@@ -1653,8 +1660,13 @@ def run_tool(name, args):
                 arcpy.management.AddField(fc, "LATITUDE",  "DOUBLE", field_alias="Latitude")
             except Exception:
                 pass
+            # POINT_X/POINT_Y só valem para pontos; polígonos/linhas usam o centroide
+            if arcpy.Describe(fc).shapeType == "Point":
+                gx, gy = "POINT_X", "POINT_Y"
+            else:
+                gx, gy = "CENTROID_X", "CENTROID_Y"
             arcpy.management.CalculateGeometryAttributes(fc,
-                [["LONGITUDE", "POINT_X"], ["LATITUDE", "POINT_Y"]],
+                [["LONGITUDE", gx], ["LATITUDE", gy]],
                 coordinate_system=arcpy.SpatialReference(4674))
             return "Campos LONGITUDE e LATITUDE adicionados e calculados."
 
@@ -1766,11 +1778,29 @@ def run_tool(name, args):
             return "Polígonos convertidos em linhas: {}".format(out)
 
         elif name == "xy_table_to_point":
-            out  = _resolve_out(args["input_table"], args["output"])
-            epsg = int(args.get("epsg", 4674))
-            arcpy.management.XYTableToPoint(args["input_table"], out,
-                                            args["x_field"], args["y_field"],
-                                            coordinate_system=arcpy.SpatialReference(epsg))
+            in_tbl = args["input_table"]
+            out    = _resolve_out(in_tbl, args["output"])
+            epsg   = int(args.get("epsg", 4674))
+            xf, yf = args["x_field"], args["y_field"]
+            numeric = ("Double", "Single", "Integer", "SmallInteger", "Long", "Float", "Short")
+            ftypes = {f.name: f.type for f in arcpy.ListFields(in_tbl)}
+            if ftypes.get(xf) in numeric and ftypes.get(yf) in numeric:
+                arcpy.management.XYTableToPoint(in_tbl, out, xf, yf,
+                                                coordinate_system=arcpy.SpatialReference(epsg))
+            else:
+                # Coordenadas em texto (comum em CSV/Excel): converte para numérico
+                # numa cópia, tratando vírgula decimal.
+                tmp = arcpy.CreateUniqueName("xytbl", arcpy.env.scratchGDB)
+                arcpy.management.CopyRows(in_tbl, tmp)
+                arcpy.management.AddField(tmp, "XX_", "DOUBLE")
+                arcpy.management.AddField(tmp, "YY_", "DOUBLE")
+                arcpy.management.CalculateField(tmp, "XX_",
+                    "float(str(!{}!).replace(',', '.'))".format(xf), "PYTHON3")
+                arcpy.management.CalculateField(tmp, "YY_",
+                    "float(str(!{}!).replace(',', '.'))".format(yf), "PYTHON3")
+                arcpy.management.XYTableToPoint(tmp, out, "XX_", "YY_",
+                                                coordinate_system=arcpy.SpatialReference(epsg))
+                arcpy.management.Delete(tmp)
             count = int(arcpy.management.GetCount(out).getOutput(0))
             return "{} ponto(s) criado(s): {}".format(count, out)
 
