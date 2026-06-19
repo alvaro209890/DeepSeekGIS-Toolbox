@@ -38,6 +38,10 @@ Toolbox em Python (`.pyt`) para **ArcGIS Pro** que une, em um só lugar:
 
 As bibliotecas Python necessárias são instaladas **automaticamente** na primeira execução (modo `--user`, sem precisar de permissão de administrador).
 
+> 📘 **Passo a passo detalhado de instalação, atualização e solução de problemas:** veja o **[GUIA_INSTALACAO.md](GUIA_INSTALACAO.md)**.
+>
+> ⚠️ **Para atualizar:** ao trocar por uma versão nova, **feche e reabra o ArcGIS Pro** — só substituir os arquivos não recarrega o código (o `DeepSeekGIS_pro.py` fica em cache na memória).
+
 ---
 
 ## 🔑 Configuração da chave de IA
