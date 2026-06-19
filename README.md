@@ -122,16 +122,37 @@ As ferramentas aparecem agrupadas por categoria no toolbox.
 ### 5 · Ambiental / Fundiário (MT)
 | Ferramenta | O que faz |
 |---|---|
+| 🗺️ **Recortar SIMCAR Digital (por polígono)** | Recorta as camadas do SIMCAR (SEMA-MT) nos limites de um imóvel → shapefiles descompactados |
 | 📋 **Consultar APF no SIMCAR** | Consulta APFs de CARs no portal SEMA-MT → Excel |
 | 📥 **Baixar PDFs de APF** | Baixa os PDFs das APFs regulares |
 | 📄 **Contexto Ambiental (Word)** | Relatório com situação SIMCAR, APFs e recibos do CAR |
 | 📄 **Contexto Fundiário (Word)** | Relatório com certificações SIGEF/SNCI do INCRA |
 
+#### 🗺️ Recortar SIMCAR Digital — detalhes
+
+Automatiza o recorte das **28 camadas** do SIMCAR Digital nos limites de um polígono importado, buscando cada uma no serviço **GeoServer/WFS da SEMA-MT** e gravando os resultados como **shapefiles descompactados** (não `.zip`) na pasta escolhida.
+
+**Parâmetros:**
+- **Polígono do imóvel** — shapefile/feição com o(s) limite(s) da propriedade.
+- **Pasta de saída** — onde os recortes são gravados, já descompactados.
+- **Recortar Tipologia Vegetal?** — **desmarcado por padrão**; só recorta a camada `TIPOLOGIA_VEGETAL` quando marcado.
+- **Buffer de proximidade (m)** — padrão **500 m**.
+
+**Regras de negócio (idênticas às do GeoForest-IA):**
+- `AIR` e `ATP` recebem o próprio polígono do imóvel.
+- **Rios** (`RIO_ATE_10` … `RIO_ACIMA_600`) são recortados contra o limite **expandido pelo buffer de 500 m**.
+- **Reservatórios** e **lagoas** que tocam o buffer entram **inteiros** (sem corte na divisa).
+- **Nascentes** são mantidas se estão dentro do imóvel **ou** dentro de um rio recortado.
+- Demais camadas são recortadas exatamente nos limites do imóvel.
+- Camadas sem feições na área são informadas no resumo e não geram shapefile vazio.
+
+> Saída em **SIRGAS 2000 (EPSG:4674)**. Não requer chave de API.
+
 ---
 
 ## 💬 Como usar o agente de IA
 
-Abra **💬 Chat com DeepSeek** e descreva o que precisa. A IA escolhe e executa as operações (são **38 operações** disponíveis nos bastidores).
+Abra **💬 Chat com DeepSeek** e descreva o que precisa. A IA escolhe e executa as operações (são **39 operações** disponíveis nos bastidores, incluindo o recorte do SIMCAR Digital).
 
 Exemplos de pedidos:
 

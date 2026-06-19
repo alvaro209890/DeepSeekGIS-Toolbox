@@ -155,6 +155,7 @@ Serviços disponíveis:
 
 Ao consultar APF, use a ferramenta consultar_apf_simcar.
 Ao baixar PDF de APF, use baixar_apf_pdf.
+Para recortar as camadas do SIMCAR Digital nos limites de um imóvel, use recortar_simcar (grava shapefiles descompactados; só recorta tipologia vegetal se recortar_tipologia=true).
 Para contexto ambiental (Word), use gerar_contexto_ambiental.
 Para contexto fundiário (Word), use gerar_contexto_fundiario.
 
@@ -773,6 +774,23 @@ AGENT_TOOLS = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "recortar_simcar",
+            "description": "Recorta automaticamente as camadas do SIMCAR Digital (SEMA-MT) nos limites de um polígono de imóvel: busca as feições no WFS/GeoServer da SEMA-MT, recorta e grava shapefiles DESCOMPACTADOS na pasta de saída. Aplica buffer de proximidade (padrão 500 m) a rios, reservatórios, lagoas e nascentes. A camada TIPOLOGIA_VEGETAL só é recortada se recortar_tipologia=true.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "property_features":  {"type": "string", "description": "Polígono do imóvel (shapefile/feature class)"},
+                    "output_folder":      {"type": "string", "description": "Pasta de saída para os shapefiles recortados"},
+                    "recortar_tipologia": {"type": "boolean", "description": "Se true, recorta também a Tipologia Vegetal", "default": False},
+                    "buffer_m":           {"type": "number", "description": "Buffer de proximidade em metros (rios/reservatórios/lagoas/nascentes)", "default": 500},
+                },
+                "required": ["property_features", "output_folder"]
+            }
+        }
+    },
 ]
 
 # ── Constantes para serviços ─────────────────────────────────────────────────
@@ -1191,6 +1209,280 @@ def _docx_add_bottom_border(paragraph, color="1F4E79", sz="14"):
     bottom.set(qn("w:color"), color)
     pbdr.append(bottom)
     pPr.insert(0, pbdr)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  SIMCAR DIGITAL — Recorte automático por polígono (porte do GeoForest-IA)
+#  Busca as camadas no serviço da SEMA-MT (GeoServer/WFS), recorta nos limites
+#  do imóvel e grava shapefiles DESCOMPACTADOS na pasta de saída.
+# ══════════════════════════════════════════════════════════════════════════════
+
+SIMCAR_WFS_URL = "https://geo.sema.mt.gov.br/geoserver/ows"
+SIMCAR_AUTHKEY = "541085de-9a2e-454e-bdba-eb3d57a2f492"
+SIMCAR_BUFFER_M = 500  # buffer de proximidade aplicado a rios/reservatórios/lagoas/nascentes
+
+# Camadas copiadas diretamente do imóvel (sem consultar o WFS)
+SIMCAR_DIRECT_LAYERS = ["AIR", "ATP"]
+
+# Camadas buscadas no WFS da SEMA-MT e recortadas
+SIMCAR_WFS_LAYERS = [
+    "AREA_CONSOLIDADA", "AREA_USO_RESTRITO", "INTERESSE_SOCIAL", "UTILIDADE_PUBLICA",
+    "RIO_ATE_10", "RIO_10_A_50", "RIO_50_A_200", "RIO_200_A_600", "RIO_ACIMA_600",
+    "NASCENTE", "RESERVATORIO_ARTIFICIAL", "LAGOA_NATURAL",
+    "TIPOLOGIA_VEGETAL", "MANGUEZAL", "RESTINGA", "VEREDA",
+    "AREA_ALTITUDE_1800", "AREA_DECLIVIDADE", "AREA_TOPO_MORRO", "BORDA_CHAPADA",
+    "ARL", "ARLREM", "AUAS", "AURD", "AVN", "AREA_UMIDA",
+]
+
+# Rios: recortados contra o limite do imóvel EXPANDIDO pelo buffer
+SIMCAR_RIVER_LAYERS = {"RIO_ATE_10", "RIO_10_A_50", "RIO_50_A_200", "RIO_200_A_600", "RIO_ACIMA_600"}
+# Reservatórios e lagoas: selecionados pelo buffer mas mantidos INTEIROS (sem recorte)
+SIMCAR_WHOLE_LAYERS = {"RESERVATORIO_ARTIFICIAL", "LAGOA_NATURAL"}
+# Nascente: pontos mantidos se dentro do imóvel OU dentro de um rio já recortado
+SIMCAR_SPRING_LAYER = "NASCENTE"
+# Tipologia vegetal: só é recortada quando o usuário marca a opção
+SIMCAR_VEG_LAYER = "TIPOLOGIA_VEGETAL"
+
+# Apelidos de nomes de camada no WFS (mesma lógica do GeoForest-IA)
+SIMCAR_TYPENAME_ALIASES = {
+    "VEREDA":             ["veredas", "vereda"],
+    "ARLREM":             ["arlrem", "arld"],
+    "AREA_USO_RESTRITO":  ["area_uso_restrito", "areas_uso_restrito"],
+    "AREA_ALTITUDE_1800": ["area_altitude_1800", "altitude_1800"],
+    "RIO_ACIMA_600":      ["rio_acima_600", "rio_maior_600"],
+}
+
+
+def _simcar_log(s):
+    try:
+        arcpy.AddMessage(s)
+    except Exception:
+        pass
+
+
+def _simcar_capabilities_names():
+    """Lista os typeNames disponíveis no WFS da SEMA-MT (GetCapabilities)."""
+    params = {"service": "WFS", "version": "2.0.0", "request": "GetCapabilities",
+              "authkey": SIMCAR_AUTHKEY}
+    r = requests.get(SIMCAR_WFS_URL, params=params, timeout=120, verify=False)
+    names = re.findall(r"<(?:wfs:)?Name>([^<]+)</(?:wfs:)?Name>", r.text)
+    return [n.strip() for n in names if ":" in n]
+
+
+def _simcar_resolve_typename(layer, wfs_names):
+    """Resolve o nome da camada do modelo para o typeName real do WFS."""
+    lower = layer.lower()
+    names_lc = {n.lower(): n for n in wfs_names}
+    candidates = [
+        "geoportal:simcar_d_%s" % lower,
+        "geoportal:simcar_%s" % lower,
+        "geoportal:simcar_car_%s" % lower,
+        "semamt:simcar_d_%s" % lower,
+        "semamt:simcar_%s" % lower,
+    ]
+    for alias in SIMCAR_TYPENAME_ALIASES.get(layer, []):
+        candidates += ["geoportal:simcar_d_%s" % alias,
+                       "geoportal:simcar_%s" % alias,
+                       "geoportal:%s" % alias]
+    for c in candidates:
+        if c.lower() in names_lc:
+            return names_lc[c.lower()]
+    # Fallback: casa pelo sufixo do typeName
+    suffixes = {"simcar_d_%s" % lower, "simcar_%s" % lower, "simcar_car_%s" % lower}
+    for alias in SIMCAR_TYPENAME_ALIASES.get(layer, []):
+        suffixes.add("simcar_d_%s" % alias)
+        suffixes.add("simcar_%s" % alias)
+    for n in wfs_names:
+        if n.split(":")[-1].lower() in suffixes:
+            return n
+    return None
+
+
+def _simcar_geometry_field(typename):
+    """Descobre o nome do campo de geometria (DescribeFeatureType)."""
+    params = {"service": "WFS", "version": "2.0.0", "request": "DescribeFeatureType",
+              "typeNames": typename, "authkey": SIMCAR_AUTHKEY}
+    try:
+        r = requests.get(SIMCAR_WFS_URL, params=params, timeout=60, verify=False)
+        m = re.search(
+            r'name="([^"]+)"[^>]*type="gml:[^"]*'
+            r'(?:Geometry|Point|Curve|Surface|Multi|Polygon|Line)[^"]*"', r.text)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "geom"
+
+
+def _simcar_fetch_geojson(typename, geom_field, bbox):
+    """Busca feições por BBOX (minx,miny,maxx,maxy em EPSG:4674) → GeoJSON."""
+    minx, miny, maxx, maxy = bbox
+    cql = "BBOX(%s,%s,%s,%s,%s)" % (geom_field, minx, miny, maxx, maxy)
+    params = {
+        "service": "WFS", "version": "2.0.0", "request": "GetFeature",
+        "typeNames": typename, "outputFormat": "application/json",
+        "srsName": "EPSG:4674", "CQL_FILTER": cql, "authkey": SIMCAR_AUTHKEY,
+    }
+    r = requests.get(SIMCAR_WFS_URL, params=params, timeout=180, verify=False)
+    try:
+        return r.json()
+    except Exception:
+        return {"features": []}
+
+
+def _simcar_geojson_to_fc(geojson, out_fc):
+    """Converte um GeoJSON em feature class (na scratch GDB). Retorna a contagem."""
+    feats = geojson.get("features", []) if isinstance(geojson, dict) else []
+    if not feats:
+        return 0
+    tmp = arcpy.CreateUniqueName("simcar_gj.geojson", arcpy.env.scratchFolder)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(geojson, f)
+    try:
+        arcpy.conversion.JSONToFeatures(tmp, out_fc)
+    finally:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+    try:
+        arcpy.management.DefineProjection(out_fc, arcpy.SpatialReference(4674))
+    except Exception:
+        pass
+    return int(arcpy.management.GetCount(out_fc).getOutput(0))
+
+
+def _simcar_bbox(fc):
+    """Bounding box (XMin, YMin, XMax, YMax) de uma feature class."""
+    ext = arcpy.Describe(fc).extent
+    return (ext.XMin, ext.YMin, ext.XMax, ext.YMax)
+
+
+def _simcar_recorte(property_fc, output_folder, recortar_tipologia=False, buffer_m=SIMCAR_BUFFER_M):
+    """Recorta as camadas SIMCAR Digital nos limites do imóvel e grava shapefiles
+    descompactados em output_folder. Porte fiel do fluxo do GeoForest-IA."""
+    os.makedirs(output_folder, exist_ok=True)
+    sr4674 = arcpy.SpatialReference(4674)
+    scratch = arcpy.env.scratchGDB
+
+    # 1. Imóvel → EPSG:4674 + reparo de geometria
+    prop_4674 = arcpy.CreateUniqueName("simcar_prop", scratch)
+    arcpy.management.Project(property_fc, prop_4674, sr4674)
+    try:
+        arcpy.management.RepairGeometry(prop_4674, "DELETE_NULL")
+    except Exception:
+        pass
+
+    # AIR e ATP = cópia direta do polígono do imóvel
+    for direct in SIMCAR_DIRECT_LAYERS:
+        out_shp = os.path.join(output_folder, direct + ".shp")
+        arcpy.management.CopyFeatures(prop_4674, out_shp)
+        _simcar_log("  [{}] copia do imovel".format(direct))
+
+    # 2. Buffer de proximidade (rios/reservatórios/lagoas/nascentes)
+    buffer_fc = arcpy.CreateUniqueName("simcar_buf", scratch)
+    arcpy.analysis.Buffer(prop_4674, buffer_fc, "{} Meters".format(int(buffer_m)),
+                          dissolve_option="ALL")
+
+    prop_bbox = _simcar_bbox(prop_4674)
+    buf_bbox  = _simcar_bbox(buffer_fc)
+
+    # 3. Capabilities do WFS
+    wfs_names = _simcar_capabilities_names()
+    if not wfs_names:
+        return "Erro: nao foi possivel obter as camadas do WFS da SEMA-MT (GetCapabilities)."
+
+    # 4. Lista de camadas (tipologia vegetal só se marcado)
+    layers = list(SIMCAR_WFS_LAYERS)
+    if not recortar_tipologia:
+        layers = [l for l in layers if l != SIMCAR_VEG_LAYER]
+
+    resumo = []
+    rivers_clipped = []  # rios recortados (para validar nascentes)
+
+    for layer in layers:
+        tn = _simcar_resolve_typename(layer, wfs_names)
+        if not tn:
+            resumo.append((layer, 0, "sem correspondencia no WFS"))
+            _simcar_log("  [{}] sem correspondencia no WFS".format(layer))
+            continue
+
+        is_river  = layer in SIMCAR_RIVER_LAYERS
+        is_whole  = layer in SIMCAR_WHOLE_LAYERS
+        is_spring = layer == SIMCAR_SPRING_LAYER
+        usa_buffer = is_river or is_whole or is_spring
+        bbox = buf_bbox if usa_buffer else prop_bbox
+
+        gfield = _simcar_geometry_field(tn)
+        try:
+            gj = _simcar_fetch_geojson(tn, gfield, bbox)
+        except Exception as ex:
+            resumo.append((layer, 0, "erro WFS: {}".format(str(ex)[:60])))
+            continue
+
+        raw_fc = arcpy.CreateUniqueName("simcar_raw", scratch)
+        try:
+            cnt = _simcar_geojson_to_fc(gj, raw_fc)
+        except Exception as ex:
+            resumo.append((layer, 0, "erro conversao: {}".format(str(ex)[:60])))
+            continue
+        if cnt == 0:
+            resumo.append((layer, 0, "vazio"))
+            continue
+        try:
+            arcpy.management.RepairGeometry(raw_fc, "DELETE_NULL")
+        except Exception:
+            pass
+
+        out_shp = os.path.join(output_folder, layer + ".shp")
+        try:
+            if is_whole:
+                # mantém feições INTEIRAS que intersectam o buffer
+                lyr = arcpy.management.MakeFeatureLayer(raw_fc, "simcar_whole_lyr")
+                arcpy.management.SelectLayerByLocation(lyr, "INTERSECT", buffer_fc)
+                arcpy.management.CopyFeatures(lyr, out_shp)
+                arcpy.management.Delete(lyr)
+            elif is_river:
+                arcpy.analysis.Clip(raw_fc, buffer_fc, out_shp)
+                rivers_clipped.append(out_shp)
+            elif is_spring:
+                # pontos dentro do imóvel OU dentro de rios já recortados
+                alvo = prop_4674
+                if rivers_clipped:
+                    alvo = arcpy.CreateUniqueName("simcar_springsel", scratch)
+                    arcpy.management.Merge([prop_4674] + rivers_clipped, alvo)
+                lyr = arcpy.management.MakeFeatureLayer(raw_fc, "simcar_spring_lyr")
+                arcpy.management.SelectLayerByLocation(lyr, "INTERSECT", alvo)
+                arcpy.management.CopyFeatures(lyr, out_shp)
+                arcpy.management.Delete(lyr)
+            else:
+                arcpy.analysis.Clip(raw_fc, prop_4674, out_shp)
+        except Exception as ex:
+            resumo.append((layer, 0, "erro recorte: {}".format(str(ex)[:60])))
+            continue
+
+        n_out = int(arcpy.management.GetCount(out_shp).getOutput(0))
+        if n_out == 0:
+            # nada dentro do imóvel: remove o shapefile vazio
+            try:
+                arcpy.management.Delete(out_shp)
+            except Exception:
+                pass
+            resumo.append((layer, 0, "sem feicoes na area"))
+        else:
+            resumo.append((layer, n_out, "ok"))
+            _simcar_log("  [{}] {} feicao(oes) recortada(s)".format(layer, n_out))
+
+    com_dados = sum(1 for _, n, _ in resumo if n > 0)
+    total_feats = sum(n for _, n, _ in resumo if n > 0)
+    linhas = ["SIMCAR recorte concluido. Saida (descompactada): {}".format(output_folder),
+              "Camadas com dados: {} | Feicoes recortadas: {}".format(com_dados, total_feats),
+              "Tipologia vegetal: {}".format("RECORTADA" if recortar_tipologia else "ignorada (opcao desmarcada)"),
+              "Buffer de proximidade: {} m".format(int(buffer_m)),
+              "AIR e ATP gerados a partir do imovel.", ""]
+    for layer, n, st in resumo:
+        linhas.append("  - {}: {}".format(layer, "{} feicao(oes)".format(n) if n else st))
+    return "\n".join(linhas)
 
 
 # ── Executor das ferramentas ──────────────────────────────────────────────────
@@ -1948,6 +2240,14 @@ def run_tool(name, args):
             return "Contexto fundi\u00e1rio gerado ({} certifica\u00e7\u00f5es, {} SIGEF + {} SNCI): {}".format(
                 total, n_sigef, n_snci, output_docx)
 
+        elif name == "recortar_simcar":
+            return _simcar_recorte(
+                args["property_features"],
+                args["output_folder"],
+                recortar_tipologia=bool(args.get("recortar_tipologia", False)),
+                buffer_m=float(args.get("buffer_m", SIMCAR_BUFFER_M)),
+            )
+
         else:
             return "Ferramenta desconhecida: {}".format(name)
 
@@ -2036,6 +2336,7 @@ class Toolbox:
             ExportarKML,
             ImportarKML,
             # Automação ambiental/fundiária
+            RecortarSimcar,
             ConsultarAPF,
             BaixarAPFPDF,
             ContextoAmbiental,
@@ -2835,5 +3136,69 @@ class ImportarKML:
         r = run_tool("kml_to_layer", {
             "input_kml":     parameters[0].valueAsText,
             "output_folder": parameters[1].valueAsText,
+        })
+        arcpy.AddMessage(r)
+
+
+class RecortarSimcar:
+    def __init__(self):
+        self.label = "\U0001f5fa️ Recortar SIMCAR Digital (por polígono)"
+        self.description = (
+            "Recorta automaticamente as camadas do SIMCAR Digital (SEMA-MT) nos "
+            "limites de um polígono de imóvel importado.\n\n"
+            "O sistema busca cada camada no serviço da SEMA-MT (GeoServer/WFS), "
+            "recorta nos limites do imóvel e grava os resultados como shapefiles "
+            "DESCOMPACTADOS (não .zip) na pasta de saída.\n\n"
+            "Regras aplicadas (iguais às do GeoForest):\n"
+            "  - AIR e ATP recebem o próprio polígono do imóvel.\n"
+            "  - Rios são recortados contra o limite expandido pelo buffer (padrão 500 m).\n"
+            "  - Reservatórios e lagoas que tocam o buffer entram INTEIROS (sem corte).\n"
+            "  - Nascentes são mantidas se estão no imóvel ou em um rio recortado.\n"
+            "  - A TIPOLOGIA VEGETAL só é recortada se a opção for marcada (padrão: NÃO).\n\n"
+            "Não requer chave de API."
+        )
+        self.category = "5 - Ambiental / Fundiário (MT)"
+        self.canRunInBackground = False
+
+    def getParameterInfo(self):
+        p1 = arcpy.Parameter(
+            displayName="Polígono do imóvel (shapefile/feição)",
+            name="property_features",
+            datatype="DEFeatureClass",
+            parameterType="Required",
+            direction="Input",
+        )
+        p2 = arcpy.Parameter(
+            displayName="Pasta de saída (shapefiles descompactados)",
+            name="output_folder",
+            datatype="DEFolder",
+            parameterType="Required",
+            direction="Input",
+        )
+        p3 = arcpy.Parameter(
+            displayName="Recortar Tipologia Vegetal?",
+            name="recortar_tipologia",
+            datatype="GPBoolean",
+            parameterType="Optional",
+            direction="Input",
+        )
+        p3.value = False  # desmarcado por padrão
+        p4 = arcpy.Parameter(
+            displayName="Buffer de proximidade (m) — rios, reservatórios, lagoas, nascentes",
+            name="buffer_m",
+            datatype="GPDouble",
+            parameterType="Optional",
+            direction="Input",
+        )
+        p4.value = SIMCAR_BUFFER_M  # 500 m
+        return [p1, p2, p3, p4]
+
+    def execute(self, parameters, messages):
+        buffer_m = parameters[3].value if parameters[3].value is not None else SIMCAR_BUFFER_M
+        r = run_tool("recortar_simcar", {
+            "property_features":  parameters[0].valueAsText,
+            "output_folder":      parameters[1].valueAsText,
+            "recortar_tipologia": bool(parameters[2].value),
+            "buffer_m":           float(buffer_m),
         })
         arcpy.AddMessage(r)
