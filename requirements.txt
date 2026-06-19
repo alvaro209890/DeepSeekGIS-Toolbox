@@ -1,0 +1,13 @@
+# Dependências do DeepSeekGIS Toolbox para ArcGIS Pro (Python 3)
+# arcpy já vem com o ArcGIS Pro e NÃO é instalável via pip.
+# O próprio toolbox instala estas bibliotecas automaticamente (pip --user)
+# na primeira execução, mas você também pode instalá-las manualmente.
+
+openai
+requests
+openpyxl
+python-docx
+pymupdf
+shapely
+pyproj
+pyshp

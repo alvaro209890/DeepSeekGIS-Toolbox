@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Segredos / credenciais
+.env
+*.key
+*.secret
+
+# Metadados gerados pelo ArcGIS (regenerados automaticamente)
+*.pyt.xml
+*.tbx.xml
+
+# Saídas / dados de teste
+scratch.gdb/
+*.lock
+output/
+saidas/
+dados_teste/
+
+# Sistema operacional
+Thumbs.db
+Desktop.ini
+.DS_Store
