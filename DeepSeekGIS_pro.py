@@ -155,6 +155,7 @@ Serviços disponíveis:
 
 Ao consultar APF, use a ferramenta consultar_apf_simcar.
 Ao baixar PDF de APF, use baixar_apf_pdf.
+Ao baixar o RECIBO (demonstrativo) do CAR, use baixar_recibo_car (resolve o número do requerimento via WFS a partir do CAR estadual ou shapefile).
 Para recortar as camadas do SIMCAR Digital nos limites de um imóvel, use recortar_simcar (grava shapefiles descompactados; só recorta tipologia vegetal se recortar_tipologia=true).
 Para contexto ambiental (Word), use gerar_contexto_ambiental.
 Para contexto fundiário (Word), use gerar_contexto_fundiario.
@@ -746,6 +747,21 @@ AGENT_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "baixar_recibo_car",
+            "description": "Baixa o PDF do RECIBO (demonstrativo) do CAR no SIMCAR/SEMA-MT. Aceita o número do requerimento (numérico), um ou mais CARs estaduais (ex: MT233007/2023) separados por ;, ou um shapefile com campo de CAR — resolvendo o número do requerimento automaticamente via WFS.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "car_input": {"type": "string", "description": "Número do requerimento, CAR(s) estadual(is) separados por ; ou caminho de shapefile com campo de CAR"},
+                    "output_folder": {"type": "string", "description": "Pasta de saída para os recibos PDF"},
+                },
+                "required": ["car_input", "output_folder"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "gerar_contexto_ambiental",
             "description": "Gera documento Word (.docx) com contexto ambiental do CAR: consulta WFS SEMA-MT para situação e proprietário, busca APFs no portal, e lê recibos PDF se disponíveis.",
             "parameters": {
@@ -795,6 +811,9 @@ AGENT_TOOLS = [
 
 # ── Constantes para serviços ─────────────────────────────────────────────────
 APF_URL = "https://monitoramento.sema.mt.gov.br/apfruralconsulta/index.aspx"
+# Endpoint público para baixar o RECIBO do CAR (demonstrativo) — recebe o
+# número do REQUERIMENTO (REQUERIMENTO_ID, numérico) e devolve o PDF via POST.
+RECIBO_CAR_URL = "https://monitoramento.sema.mt.gov.br/simcar/tecnico.api/api/Publico/DownloadReciboCar/"
 SEMA_WFS = "https://geo.sema.mt.gov.br/geoserver/ows"
 SEMA_AUTHKEY = "541085de-9a2e-454e-bdba-eb3d57a2f492"
 SEMA_LAYER = "Geoportal:MVW_REQUERIMENTO_ATP"
@@ -1019,6 +1038,55 @@ def _sema_wfs_consulta(numest):
         return None
     feats.sort(key=lambda f: float(f["properties"].get("REQUERIMENTO_ID") or 0), reverse=True)
     return feats[0]["properties"]
+
+
+def _sema_requerimento_id(code):
+    """Resolve o número do REQUERIMENTO (REQUERIMENTO_ID) a partir de:
+    - um número de requerimento já numérico (devolvido direto), ou
+    - um CAR estadual (NUMEROESTADUAL, ex: MT233007/2023), ou
+    - um protocolo/CAR federal (PROTOCOLO, ex: MT-5107065-...).
+    Retorna a string do REQUERIMENTO_ID ou None."""
+    code = str(code).strip()
+    if not code:
+        return None
+    if code.isdigit():
+        return code
+    for field in ("NUMEROESTADUAL", "PROTOCOLO"):
+        params = {
+            "service": "WFS", "version": "2.0.0", "request": "GetFeature",
+            "typeNames": SEMA_LAYER, "outputFormat": "application/json",
+            "cql_filter": "{}='{}'".format(field, code),
+            "authkey": SEMA_AUTHKEY,
+        }
+        try:
+            r = requests.get(SEMA_WFS, params=params, timeout=60, verify=False)
+            feats = r.json().get("features", [])
+        except Exception:
+            feats = []
+        if feats:
+            feats.sort(key=lambda f: float(f["properties"].get("REQUERIMENTO_ID") or 0), reverse=True)
+            rid = feats[0]["properties"].get("REQUERIMENTO_ID")
+            if rid:
+                return str(int(rid))
+    return None
+
+
+def _download_recibo_car(req_id, dest):
+    """Baixa o PDF do recibo do CAR pelo número do requerimento. Retorna bytes."""
+    url = RECIBO_CAR_URL + str(req_id)
+    headers = {"Accept": "application/pdf,*/*", "User-Agent": "Mozilla/5.0"}
+    try:
+        r = requests.post(url, headers=headers, verify=False, timeout=180)
+        if not (r.ok and r.content[:4] == b"%PDF"):
+            h2 = dict(headers); h2["Content-Type"] = "application/json"
+            r = requests.post(url, headers=h2, data="{}", verify=False, timeout=180)
+    except Exception:
+        return 0
+    if r.ok and r.content[:4] == b"%PDF":
+        with open(dest, "wb") as f:
+            f.write(r.content)
+        return len(r.content)
+    return 0
 
 
 def _formata_proprietario(raw):
@@ -1950,6 +2018,46 @@ def run_tool(name, args):
                 return "Nenhuma APF REGULAR encontrada para download."
             return "{} PDF(s) baixado(s) em: {}".format(len(baixados), output_folder)
 
+        elif name == "baixar_recibo_car":
+            car_input = args["car_input"]
+            output_folder = args["output_folder"]
+            os.makedirs(output_folder, exist_ok=True)
+
+            # Monta a lista de códigos a processar
+            codigos = []
+            if os.path.exists(car_input) and car_input.lower().endswith(".shp"):
+                codes, _, _ = _extract_car_codes_from_shape(car_input)
+                codigos = codes
+            else:
+                codigos = [c.strip() for c in re.split(r"[;\n]", car_input) if c.strip()]
+
+            if not codigos:
+                return "Nenhum código/numero de CAR informado."
+
+            baixados, falhas = [], []
+            for code in codigos:
+                req_id = _sema_requerimento_id(code)
+                if not req_id:
+                    falhas.append("{} (requerimento não encontrado)".format(code))
+                    continue
+                slug = re.sub(r"[^A-Za-z0-9]+", "_", str(code)).strip("_") or req_id
+                dest = os.path.join(output_folder, "recibo_{}.pdf".format(slug))
+                n = _download_recibo_car(req_id, dest)
+                if n:
+                    baixados.append(os.path.basename(dest))
+                    try:
+                        arcpy.AddMessage("  recibo baixado: {} ({} KB)".format(os.path.basename(dest), n // 1024))
+                    except Exception:
+                        pass
+                else:
+                    falhas.append("{} (req {} sem PDF)".format(code, req_id))
+                time.sleep(0.3)
+
+            partes = ["{} recibo(s) baixado(s) em: {}".format(len(baixados), output_folder)]
+            if falhas:
+                partes.append("Não baixados: " + "; ".join(falhas))
+            return "\n".join(partes)
+
         elif name == "gerar_contexto_ambiental":
             if DocxDocument is None:
                 return "Erro: biblioteca python-docx n\u00e3o instalada."
@@ -2369,6 +2477,7 @@ class Toolbox:
             RecortarSimcar,
             ConsultarAPF,
             BaixarAPFPDF,
+            BaixarReciboCAR,
             ContextoAmbiental,
             ContextoFundiario,
         ]
@@ -2868,6 +2977,48 @@ class BaixarAPFPDF:
         history = [{"role": "user", "content": msg}]
         resposta = run_agent(api_key, history)
         arcpy.AddMessage(resposta)
+
+
+class BaixarReciboCAR:
+    def __init__(self):
+        self.label = "\U0001f4c4 Baixar Recibo do CAR (demonstrativo)"
+        self.description = (
+            "Baixa o PDF do RECIBO (demonstrativo) do CAR direto do SIMCAR/SEMA-MT, "
+            "sem login.\n\n"
+            "Aceita, no campo de entrada:\n"
+            "  - o número do requerimento (numérico), ou\n"
+            "  - um ou mais CARs estaduais separados por ; (ex: MT233007/2023), ou\n"
+            "  - um shapefile do CAR (lê cod_imovel/CAR_FEDERA/NUMEROESTA).\n\n"
+            "Quando recebe o CAR (e não o número do requerimento), resolve o número "
+            "do requerimento automaticamente pela consulta WFS da SEMA-MT. "
+            "Não requer chave de API."
+        )
+        self.category = "5 - Ambiental / Fundiário (MT)"
+        self.canRunInBackground = False
+
+    def getParameterInfo(self):
+        p1 = arcpy.Parameter(
+            displayName="Nº do requerimento, CAR(s) estadual(is) ou shapefile",
+            name="car_input",
+            datatype=["DEFeatureClass", "GPString"],
+            parameterType="Required",
+            direction="Input",
+        )
+        p2 = arcpy.Parameter(
+            displayName="Pasta de saída para os recibos PDF",
+            name="output_folder",
+            datatype="DEFolder",
+            parameterType="Required",
+            direction="Input",
+        )
+        return [p1, p2]
+
+    def execute(self, parameters, messages):
+        r = run_tool("baixar_recibo_car", {
+            "car_input":     parameters[0].valueAsText,
+            "output_folder": parameters[1].valueAsText,
+        })
+        arcpy.AddMessage(r)
 
 
 class ContextoAmbiental:

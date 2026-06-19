@@ -125,6 +125,7 @@ As ferramentas aparecem agrupadas por categoria no toolbox.
 | 🗺️ **Recortar SIMCAR Digital (por polígono)** | Recorta as camadas do SIMCAR (SEMA-MT) nos limites de um imóvel → shapefiles descompactados |
 | 📋 **Consultar APF no SIMCAR** | Consulta APFs de CARs no portal SEMA-MT → Excel |
 | 📥 **Baixar PDFs de APF** | Baixa os PDFs das APFs regulares |
+| 📄 **Baixar Recibo do CAR (demonstrativo)** | Baixa o PDF do recibo/demonstrativo do CAR direto do SIMCAR, sem login |
 | 📄 **Contexto Ambiental (Word)** | Relatório com situação SIMCAR, APFs e recibos do CAR |
 | 📄 **Contexto Fundiário (Word)** | Relatório com certificações SIGEF/SNCI do INCRA |
 
@@ -152,7 +153,7 @@ Automatiza o recorte das **28 camadas** do SIMCAR Digital nos limites de um pol�
 
 ## 💬 Como usar o agente de IA
 
-Abra **💬 Chat com DeepSeek** e descreva o que precisa. A IA escolhe e executa as operações (são **39 operações** disponíveis nos bastidores, incluindo o recorte do SIMCAR Digital).
+Abra **💬 Chat com DeepSeek** e descreva o que precisa. A IA escolhe e executa as operações (são **40 operações** disponíveis nos bastidores, incluindo o recorte do SIMCAR Digital e o download de recibos do CAR).
 
 Exemplos de pedidos:
 
