@@ -50,8 +50,13 @@ Expanda **DeepSeek GIS** no Catálogo. As ferramentas aparecem agrupadas por cat
 ### Passo 4 (opcional) — Configure a chave de IA
 
 Só é necessário para as ferramentas de IA. Veja o [README](README.md#-configuração-da-chave-de-ia). Resumo:
-- **Variável de ambiente** `DEEPSEEK_API_KEY` (reinicie o ArcGIS Pro depois), **ou**
-- cole a chave no campo **"Chave API DeepSeek"** ao executar a ferramenta.
+
+1. Abra **1 - Assistente IA → Configurar chave DeepSeek (uma única vez)**.
+2. Cole a chave e deixe **Testar a chave agora?** marcado.
+3. Nas outras ferramentas, deixe o campo de chave vazio.
+
+A chave é cifrada pelo Windows DPAPI e fica no perfil local do usuário. A
+variável de ambiente `DEEPSEEK_API_KEY` continua disponível como alternativa.
 
 ---
 
@@ -107,7 +112,7 @@ Depois, no Catálogo, clique com o botão direito no toolbox **DeepSeek GIS → 
 | As ferramentas não aparecem / erro ao carregar | Faltou o `DeepSeekGIS_pro.py` na mesma pasta | Garanta os **dois** arquivos juntos |
 | Alterei o código e nada mudou | Módulo em cache | **Reinicie o ArcGIS Pro** (ou use `importlib.reload`) |
 | Erro "No module named openai/requests/..." | 1ª instalação não concluiu | Rode a ferramenta de novo com internet, ou instale manual (veja abaixo) |
-| Ferramentas de IA dizem "Nenhuma chave de API" | Chave não configurada | Defina `DEEPSEEK_API_KEY` ou cole no campo da ferramenta |
+| Ferramentas de IA dizem "Nenhuma chave de API" | Chave não configurada | Execute **Configurar chave DeepSeek (uma única vez)** ou defina `DEEPSEEK_API_KEY` |
 | SIMCAR/APF/INCRA falham | Serviço público fora do ar/instável | Tente mais tarde; são servidores da SEMA-MT/INCRA |
 | Arquivo travado ao copiar a atualização | ArcGIS Pro aberto | Feche o ArcGIS Pro antes de substituir |
 

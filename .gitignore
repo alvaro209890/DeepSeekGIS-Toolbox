@@ -4,9 +4,11 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+.vs/
 
 # Segredos / credenciais
 .env
+.env.*
 *.key
 *.secret
 

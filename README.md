@@ -48,23 +48,30 @@ As bibliotecas Python necessárias são instaladas **automaticamente** na primei
 
 As ferramentas da categoria **"4 - Utilitários"** e várias outras funcionam **sem nenhuma chave**. Apenas as ferramentas que usam a IA (Chat, Gerenciar Tabela, Selecionar por Atributo) precisam de uma chave da API DeepSeek.
 
-Você tem duas opções:
+Configure uma única vez:
 
-**Opção A — Variável de ambiente (recomendado):**
-1. Menu Iniciar → "Editar variáveis de ambiente do sistema".
-2. Crie uma variável chamada `DEEPSEEK_API_KEY` com o valor da sua chave.
-3. Reinicie o ArcGIS Pro.
+1. Abra **1 - Assistente IA → Configurar chave DeepSeek (uma única vez)**.
+2. Cole a chave e mantenha **Testar a chave agora?** marcado.
+3. Depois disso, deixe o campo de chave vazio nas demais ferramentas. A toolbox
+   recupera a chave automaticamente.
 
-**Opção B — Colar na ferramenta:**
-Cole a chave diretamente no campo **"Chave API DeepSeek"** ao executar qualquer ferramenta do agente.
+A entrada é mascarada na interface do ArcGIS Pro. Depois, a chave é cifrada pelo
+**Windows DPAPI** para o usuário atual e salva fora do
+repositório em `%LOCALAPPDATA%\DeepSeekGIS\config.json`. O valor em texto puro
+não é gravado nesse arquivo e não é enviado ao GitHub.
+
+Como alternativa administrada, `DEEPSEEK_API_KEY` no ambiente continua tendo
+prioridade sobre a configuração local.
 
 Variáveis de ambiente opcionais:
 
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `DEEPSEEK_API_KEY` | *(vazio)* | Sua chave da API |
-| `DEEPSEEK_MODEL` | `deepseek-v4-flash` | Modelo a usar |
+| `DEEPSEEK_MODEL` | `deepseek-v4-flash` | Modelo a usar (`deepseek-v4-pro` também disponível) |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Endpoint da API |
+
+> 🧪 **Testes:** veja o [TESTES.md](TESTES.md) — há uma suíte curta e uma integração completa com o Python do ArcGIS Pro.
 
 ---
 
@@ -93,6 +100,7 @@ As ferramentas aparecem agrupadas por categoria no toolbox.
 | Ferramenta | O que faz |
 |---|---|
 | 💬 **Chat com DeepSeek (agente GIS)** | Converse em português; a IA encadeia operações automaticamente |
+| 🔐 **Configurar chave DeepSeek** | Salva e testa a chave uma vez, cifrada pelo Windows DPAPI |
 
 ### 2 · Geoprocessamento
 | Ferramenta | O que faz |
@@ -135,23 +143,25 @@ As ferramentas aparecem agrupadas por categoria no toolbox.
 
 #### 🗺️ Recortar SIMCAR Digital — detalhes
 
-Automatiza o recorte das **28 camadas** do SIMCAR Digital nos limites de um polígono importado, buscando cada uma no serviço **GeoServer/WFS da SEMA-MT** e gravando os resultados como **shapefiles descompactados** (não `.zip`) na pasta escolhida.
+Porte fiel do fluxo do **site GeoForest-IA** (`backend/simcar-clip.ts`): selecione o **polígono do imóvel (ATP ou AIR)** e a **pasta de saída** — a ferramenta cria uma subpasta **`SIMCAR_Recorte_<data-hora>`** contendo as **28 camadas do Arquivo Modelo** (shapefiles descompactados com o esquema de atributos e a projeção oficiais) preenchidas com o recorte, além do relatório **`QUANTITATIVOS.xlsx`** (abas *Resumo* e *Camadas*, com área em ha e % do imóvel por camada).
 
 **Parâmetros:**
-- **Polígono do imóvel** — shapefile/feição com o(s) limite(s) da propriedade.
-- **Pasta de saída** — onde os recortes são gravados, já descompactados.
+- **Polígono do imóvel (ATP/AIR)** — shapefile/feição com o(s) limite(s) da propriedade.
+- **Pasta de saída** — onde a subpasta `SIMCAR_Recorte_<data-hora>` é criada.
+- **Nº de identificação da AIR** *(opcional)* — preenche o campo `IDENTIFIC` em todos os registros da AIR.
 - **Recortar Tipologia Vegetal?** — **desmarcado por padrão**; só recorta a camada `TIPOLOGIA_VEGETAL` quando marcado.
 - **Buffer de proximidade (m)** — padrão **500 m**.
 
 **Regras de negócio (idênticas às do GeoForest-IA):**
-- `AIR` e `ATP` recebem o próprio polígono do imóvel.
+- `AIR` e `ATP` recebem **um registro por lote** do imóvel (sem unir os lotes), com atributos zerados (`ID=1`; `IDENTIFIC` na AIR quando informado).
 - **Rios** (`RIO_ATE_10` … `RIO_ACIMA_600`) são recortados contra o limite **expandido pelo buffer de 500 m**.
 - **Reservatórios** e **lagoas** que tocam o buffer entram **inteiros** (sem corte na divisa).
 - **Nascentes** são mantidas se estão dentro do imóvel **ou** dentro de um rio recortado.
-- Demais camadas são recortadas exatamente nos limites do imóvel.
-- Camadas sem feições na área são informadas no resumo e não geram shapefile vazio.
+- Demais camadas são recortadas **lote a lote**: feição que cruza a divisa de dois lotes gera **uma peça por lote**, todas no mesmo shapefile.
+- Regras de atributo: `AVN` → `SITUACAO='P'`; `ARL` → `AVERBACAO='NA'`, `SITUACAO='P'`, `IDENTIFIC` sequencial; `RESERVATORIO_ARTIFICIAL` → `FAIXA_APP=30`.
+- Camadas sem feições na área **permanecem como shapefiles vazios do modelo** (mesmo comportamento do pacote do GeoForest).
 
-> Saída em **SIRGAS 2000 (EPSG:4674)**. Não requer chave de API.
+> Saída em **SIRGAS 2000 (EPSG:4674)**, esquema vindo de [`modelos/Arquivo Modelo.zip`](modelos). Não requer chave de API.
 
 ---
 
@@ -198,11 +208,16 @@ Glossário rápido: **CAR** (Cadastro Ambiental Rural), **APF** (Autorização P
 
 ```
 DeepSeekGIS-Toolbox/
-├── DeepSeekGIS.pyt        # Wrapper do toolbox (carregado pelo ArcGIS Pro)
-├── DeepSeekGIS_pro.py     # Implementação (ferramentas, agente e automações)
-├── requirements.txt       # Dependências Python
-├── README.md              # Esta documentação
-├── LICENSE                # Licença MIT
+├── DeepSeekGIS.pyt          # Wrapper do toolbox (carregado pelo ArcGIS Pro)
+├── DeepSeekGIS_pro.py       # Implementação (ferramentas, agente e automações)
+├── modelos/
+│   └── Arquivo Modelo.zip   # Modelo SIMCAR (28 camadas, esquema/prj oficiais)
+├── testes/
+│   └── teste_api_deepseek.py# Suíte de testes (roda fora do ArcGIS Pro)
+├── TESTES.md                # Suíte curta e integração completa com ArcGIS Pro
+├── requirements.txt         # Dependências Python
+├── README.md                # Esta documentação
+├── LICENSE                  # Licença MIT
 └── .gitignore
 ```
 
@@ -210,7 +225,7 @@ DeepSeekGIS-Toolbox/
 
 ## 🔒 Aviso de segurança
 
-- **Nunca** coloque sua `DEEPSEEK_API_KEY` no código nem em arquivos versionados. Use a variável de ambiente.
+- **Nunca** coloque sua `DEEPSEEK_API_KEY` no código nem em arquivos versionados. Use a configuração cifrada da toolbox ou a variável de ambiente.
 - As consultas aos portais SEMA/INCRA usam HTTPS sem verificação de certificado (`verify=False`) por limitações dos servidores públicos — não envie dados sensíveis por esse caminho.
 - Respeite os termos de uso dos portais públicos consultados.
 
